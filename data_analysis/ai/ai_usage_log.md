@@ -144,3 +144,19 @@ The first two entries are carried over from the AI usage log of `HamSCI/msqp.ham
 - **Nature of Contribution**: Edit (wording supplied by Rob's description of the cleanup).
 - **Human Review Status**: Pending review. Rob asked for the change; the wording was pushed before he saw it.
 - **Git Hash**: dc41974
+
+## [2026-12-12 19:14 EST]
+- **Tool**: Claude (Anthropic), claude-sonnet-5-5
+- **Session Purpose**: Let the RT meteor counter process stereo I/Q recordings (FlexRadio DAX IQ recorded in Audacity), because RTL-SDR and live DAX input were not usable on the contributor's PC. Also reviewed why the sound-card path crashes with DAX running.
+- **Sections/Files Affected**:
+  - `rt_meteor_counter/rt_meteor_counter/sources.py`: `WavSource` gains an I/Q mode (`iq`, `iq_swap`, `center_offset_hz`); reads in blocks (memory-mapped); warns if the signal is below the dial frequency.
+  - `rt_meteor_counter/rt_meteor_counter/__main__.py`: `--iq`, `--iq-swap`, `--center-offset-hz` options.
+  - `rt_meteor_counter/README.md`: section on stereo I/Q recordings.
+- **Nature of Contribution**: Code generation, documentation, and debugging analysis.
+- **Human Review Status**: Pending review (code not reviewed line by line).
+- **Verification**:
+  - Synthetic I/Q at 24 ksps made from the 10-minute test file: 45 underdense meteors, the same as the real-audio run; 44 matched in time, median tau ratio 1.004, same frequency.
+  - Same result with the centre 3 kHz below the dial and with I/Q swapped plus `--iq-swap`; swapped without the flag gave a warning and 0 meteors.
+  - A real 67-minute Flex recording (channel 2, 24 ksps) ran with no errors and no warning; the pilots lay near 1000-1080 Hz. It gave 3-4 meteors, none convincing, because of local noise and the antenna, so real-data accuracy of decay times is unverified.
+  - Not done: the GUI's WAV option does not handle I/Q; the I/Q order on real DAX data is not confirmed.
+- **Git Hash**: 85ca56b

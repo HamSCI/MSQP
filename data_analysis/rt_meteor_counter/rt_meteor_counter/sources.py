@@ -9,6 +9,7 @@ block's first sample.
 
 import math
 import queue
+import sys
 import time
 from datetime import datetime, timezone
 
@@ -182,14 +183,81 @@ class SoundcardSource:
 
 
 class WavSource:
-    """A WAV file, played in real time (GUI) or as fast as possible (batch)."""
+    """A WAV file, played in real time (GUI) or as fast as possible (batch).
 
-    def __init__(self, path, realtime=True, start_utc=None):
+    With iq=True the file is a stereo I/Q recording (for example a FlexRadio DAX IQ
+    stream recorded in Audacity): left = I, right = Q. It is read in blocks, so file
+    size does not matter. `center_offset_hz` is how far below the dial frequency the
+    recording's centre frequency lies (0 when the centre is the dial frequency);
+    `iq_swap` mirrors the spectrum if the I and Q channels are the wrong way round.
+    """
+
+    def __init__(self, path, realtime=True, start_utc=None, iq=False, iq_swap=False,
+                 center_offset_hz=0.0):
         self.path, self.realtime, self.start_utc = path, realtime, start_utc
+        self.iq, self.iq_swap, self.center_offset_hz = iq, iq_swap, center_offset_hz
         self.overflows = 0
         self.description = f"file {path}"
 
+    @staticmethod
+    def _to_float(a):
+        if a.dtype.kind == "i":
+            return a.astype(np.float32) / float(np.iinfo(a.dtype).max)
+        if a.dtype.kind == "u":
+            return (a.astype(np.float32) - 128) / 128.0
+        return a.astype(np.float32)
+
+    def _start_iq(self):
+        try:
+            rate, data = wavfile.read(self.path, mmap=True)   # no whole-file load
+        except ValueError:
+            rate, data = wavfile.read(self.path)
+        if data.ndim != 2 or data.shape[1] < 2:
+            raise ValueError("an I/Q recording must be a stereo WAV (I left, Q right)")
+        self.iq_data, self.iq_rate = data, rate
+        self.convert = SdrToAudio(rate, self.center_offset_hz)   # checks rate % 8000 == 0
+        self.iq_pos = 0
+        self.t0 = self.start_utc.timestamp() if self.start_utc else time.time()
+        self.wall0 = time.time()
+        self.description = f"I/Q file {self.path} ({rate} sps)"
+        self._check_sideband()
+
+    def _iq_block(self, start, n):
+        blk = self.iq_data[start:start + n]
+        z = self._to_float(blk[:, 0]) + 1j * self._to_float(blk[:, 1])
+        return np.conj(z) if self.iq_swap else z
+
+    def _check_sideband(self):
+        """Warn if the energy lies mostly below the dial frequency: I and Q are probably
+        the wrong way round (the converter keeps only the upper sideband)."""
+        n = min(len(self.iq_data), int(10 * self.iq_rate))
+        if n < 4096:
+            return
+        z = self._iq_block(0, n)
+        spec = np.abs(np.fft.fft(z * np.hanning(n))) ** 2
+        f = np.fft.fftfreq(n, 1 / self.iq_rate) - self.center_offset_hz  # Hz from the dial
+        upper = spec[(f > 200) & (f < 3000)].sum()
+        lower = spec[(f < -200) & (f > -3000)].sum()
+        if lower > 2 * upper:
+            print("WARNING: the signal lies below the dial frequency, so I and Q are "
+                  "probably swapped; try --iq-swap.", file=sys.stderr)
+
+    def _read_iq(self):
+        n = int(round(BLOCK_S * self.iq_rate))
+        start = self.iq_pos
+        if start >= len(self.iq_data):
+            raise EOFError
+        z = self._iq_block(start, n).astype(np.complex64)
+        if self.realtime:
+            wait = self.wall0 + (start + len(z)) / self.iq_rate - time.time()
+            if wait > 0:
+                time.sleep(wait)
+        self.iq_pos += len(z)
+        return self.t0 + start / self.iq_rate, self.convert(z)
+
     def start(self):
+        if self.iq:
+            return self._start_iq()
         rate, data = wavfile.read(self.path)
         if data.ndim > 1:
             data = data[:, 0]
@@ -209,6 +277,8 @@ class WavSource:
         self.wall0 = time.time()
 
     def read(self, timeout=0.5):
+        if self.iq:
+            return self._read_iq()
         if self.pos >= len(self.audio):
             raise EOFError
         n = int(BLOCK_S * AUDIO_RATE)
