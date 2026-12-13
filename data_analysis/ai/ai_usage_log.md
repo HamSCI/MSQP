@@ -159,4 +159,4 @@ The first two entries are carried over from the AI usage log of `HamSCI/msqp.ham
   - Same result with the centre 3 kHz below the dial and with I/Q swapped plus `--iq-swap`; swapped without the flag gave a warning and 0 meteors.
   - A real 67-minute Flex recording (channel 2, 24 ksps) ran with no errors and no warning; the pilots lay near 1000-1080 Hz. It gave 3-4 meteors, none convincing, because of local noise and the antenna, so real-data accuracy of decay times is unverified.
   - Not done: the GUI's WAV option does not handle I/Q; the I/Q order on real DAX data is not confirmed.
-- **Git Hash**: [fill in after committing]
+- **Git Hash**: 85ca56b
