@@ -269,6 +269,26 @@ skip saving an audio clip of each echo.
 
 This runs about 15 times faster than real time.
 
+### Stereo I/Q recordings (e.g. FlexRadio DAX IQ recorded in Audacity)
+
+Add `--iq` for a stereo WAV with I on the left and Q on the right. The file is read in
+blocks, so its size doesn't matter. The sample rate must be a multiple of 8 kHz (24, 48
+or 96 ksps).
+
+```
+python -m rt_meteor_counter --wav flex.wav --iq --start-utc 2026-12-13T03:00:00 --channel 2 --out results
+```
+
+- **Centre frequency.** If the recording is centred on the dial frequency (the pilot minus
+  1 kHz, e.g. 54.308441 MHz for channel 2), nothing more is needed. Otherwise give
+  `--center-offset-hz`, how far *below* the dial frequency the centre lies.
+- **I/Q swapped.** If the program prints a warning that the signal lies below the dial
+  frequency, add `--iq-swap`.
+- **Time.** Audacity doesn't store a start time, so give the UTC of the first sample in
+  `--start-utc`. The recording's sample clock may drift a few seconds from UTC per hour.
+- Record with fixed gain, in 16-bit or 32-bit float, and keep the file stereo.
+- Not yet available in the GUI's WAV option; use the command line.
+
 ## Testing
 
 ```
