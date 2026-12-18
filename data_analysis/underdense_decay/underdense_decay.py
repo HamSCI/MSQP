@@ -6,6 +6,13 @@ station's ALL.TXT (any *all*.txt name). The directory name carries the station
 and event, e.g. "NN4SA EM64pp PER Aug26 6m": receive callsign, receive 6-character
 grid, IMO shower code, month and year, band.
 
+First it checks that the folder holds one band and one event. A WAV file is left out
+if the comment WSJT-X writes into it gives another band or a mode other than MSK144
+(e.g. FT8 before the shower), or if its date is not within a month of the one in the
+folder name. The whole folder is skipped if its ALL.TXT decodes are on another band,
+if it has more than one ALL.TXT, or if most of its WAV files don't belong.
+--no-band-check turns these checks off. Only MSK144 lines of ALL.TXT are read.
+
 For each WAV file this script:
 
 1. Blanks impulse noise (static crashes, ignition): samples more than 5 times the
@@ -41,6 +48,7 @@ Outputs, in --out (default <parent of the first directory>/results):
     echoes.csv                             one row per echo found, all directories
     tau_by_band.png                        underdense tau by band, with lambda^2 scaling
     tau_power_by_band.png                  the same for the power e-folding time tau / 2
+    tau_by_band_distance.png               tau by band, each echo coloured by path length
                                            (plot_tau_by_band.py redraws both
                                            from echoes.csv)
 """
@@ -195,6 +203,94 @@ def band_name(freq_mhz):
 
 # ---------------------------------------------------------------- inputs
 
+WAV_TAG_RE = re.compile(rb"Mode=([^;\x00]*);\s*Freq=([\d.]+)")
+
+
+def wav_tag(path):
+    """(mode, dial MHz) from the comment WSJT-X writes into each WAV (RIFF LIST/INFO
+    ICMT, e.g. 'Mode=MSK144; Freq=50.260000; DXCall=...'), or None if there is none.
+    Only mode and frequency are used: the DXCall and DXGrid there are sometimes
+    wrong, so calls and grids come from ALL.TXT. Reads chunk headers, not the audio."""
+    with open(path, "rb") as f:
+        if f.read(12)[8:12] != b"WAVE":
+            return None
+        while True:
+            head = f.read(8)
+            if len(head) < 8:
+                return None
+            cid, size = head[:4], int.from_bytes(head[4:], "little")
+            if cid == b"LIST":
+                m = WAV_TAG_RE.search(f.read(size))
+                if not m:
+                    return None
+                return m.group(1).decode(errors="replace").strip(), float(m.group(2))
+            f.seek(size + (size & 1), 1)
+
+
+def check_folder(data_dir, wavs, station, dir_freq):
+    """Check that a folder holds one band and one event.
+
+    Returns (problems, skip). problems are reasons to skip the whole folder: more
+    than one ALL.TXT, ALL.TXT decodes on another band than the folder name, or most
+    WAV files not belonging. skip maps the name of each WAV that doesn't belong (its
+    comment tag gives another band or a mode other than MSK144, or its date is not
+    within a month of the MonYY in the folder name) to the reason, so that a few
+    stray files, e.g. FT8 on another band before the shower, are left out alone."""
+    problems, skip = [], {}
+    alls = [p.name for p in data_dir.iterdir() if re.search(r"all.*\.txt$", p.name, re.I)]
+    if len(alls) > 1:
+        problems.append(f"it has {len(alls)} ALL.TXT files: {', '.join(sorted(alls))}")
+    if station.band and dir_freq == dir_freq and band_name(dir_freq) != station.band:
+        problems.append(f"its ALL.TXT MSK144 decodes are on {dir_freq:g} MHz "
+                        f"({band_name(dir_freq)}), not {station.band}")
+    mon = next((t for t in re.split(r"[\s_]+", data_dir.name)
+                if re.fullmatch(r"[A-Za-z]{3}\d{2}", t)), None)
+    months = None
+    if mon:
+        try:
+            m0 = datetime.strptime(mon.title(), "%b%y")
+            # the named month or the one either side, for showers that cross a month end
+            months = {m0.year * 12 + m0.month - 1 + k for k in (-1, 0, 1)}
+        except ValueError:
+            pass
+    for path in wavs:
+        st = STAMP_RE.search(path.stem)
+        month = (2000 + int(st.group(1)[:2])) * 12 + int(st.group(1)[2:4]) - 1 if st else None
+        if months and month is not None and month not in months:
+            skip[path.name] = f"dated outside {mon}"
+            continue
+        tag = wav_tag(path)
+        if tag is None:
+            continue
+        mode, freq = tag
+        if station.band and band_name(freq) != station.band:
+            band = band_name(freq)
+            named = f" ({band})" if not band.endswith("MHz") else ""
+            skip[path.name] = f"tagged {mode} on {freq:g} MHz{named}"
+        elif mode.upper() != "MSK144":
+            skip[path.name] = f"tagged {mode}, not MSK144"
+    if wavs and len(skip) > len(wavs) / 2:
+        reasons = Counter(r.split(" (")[0] if r.startswith("tagged") else r
+                          for r in skip.values())
+        problems.append(f"{len(skip)} of {len(wavs)} WAV files don't belong: "
+                        + "; ".join(f"{n} {r}" for r, n in reasons.most_common(3)))
+    return problems, skip
+    if dir_freq == dir_freq and band_name(dir_freq) != station.band:
+        problems.append(f"ALL.TXT decodes are on {dir_freq:g} MHz ({band_name(dir_freq)})")
+    wrong = Counter()
+    examples = []
+    for path in wavs:
+        freq = wav_tag_freq(path)
+        if freq is not None and band_name(freq) != station.band:
+            wrong[band_name(freq)] += 1
+            if len(examples) < 3:
+                examples.append(f"{path.name} ({freq:g} MHz)")
+    if wrong:
+        problems.append(f"{sum(wrong.values())} of {len(wavs)} WAV files are tagged with "
+                        f"another band ({', '.join(f'{b}: {n}' for b, n in wrong.items())}), "
+                        f"e.g. {', '.join(examples)}")
+    return problems
+
 def parse_station(dirname, args):
     """Receive call, grid, shower and band from a directory name like
     'NN4SA EM64pp PER Aug26 6m'. Command-line options override."""
@@ -233,12 +329,14 @@ def parse_message(msg):
 
 
 def read_all_txt(path, rx_call):
-    """Received decodes from a WSJT-X ALL.TXT, plus a call -> grid lookup."""
+    """Received MSK144 decodes from a WSJT-X ALL.TXT, plus a call -> grid lookup."""
     decodes, grids = [], {}
     for line in path.read_text(errors="replace").splitlines():
         parts = line.split()
         # stamp, freq, Rx/Tx, mode, snr, dt, df, message...
         if len(parts) < 8 or parts[2] != "Rx" or not STAMP_RE.fullmatch(parts[0]):
+            continue
+        if parts[3].upper() != "MSK144":   # e.g. FT8 before the shower
             continue
         try:
             stamp = datetime.strptime(parts[0], "%y%m%d_%H%M%S").replace(tzinfo=timezone.utc)
@@ -428,6 +526,14 @@ def fit_echo(echo, t, p_fine, valid, p, e, pn, args):
         echo.reason = "decay too slow"
 
 
+def is_local(station, decode):
+    """True if the transmitter is in the receiver's own 4-character grid square. Such
+    stations arrive by ground wave, not meteor scatter: at NN4SA their signals rise
+    and then sag for about 2 s, which fits as a very long but false underdense decay."""
+    return bool(decode and decode.tx_grid and station.grid
+                and decode.tx_grid[:4].upper() == station.grid[:4].upper())
+
+
 def path_info(station, decode, utc):
     """Distance, azimuth and midpoint radiant az/el for one Rx-Tx path, or NaNs."""
     nan = float("nan")
@@ -537,6 +643,16 @@ def plot_file(png, x, sr, start, station, freq, t, p_fine, p_det, pn, echoes,
     plt.close(fig)
 
 
+def dataset_label(rows):
+    """Receiving station, shower and year of the echoes, e.g. "NN4SA Geminids 2026",
+    for plot titles. Parts that vary between rows are joined with "/"."""
+    calls = sorted({r["rx_call"] for r in rows if r.get("rx_call")})
+    showers = sorted({SHOWER_RADIANTS[r["shower"]][0] if r.get("shower") in SHOWER_RADIANTS
+                      else r["shower"] for r in rows if r.get("shower")})
+    years = sorted({str(r["echo_utc"])[:4] for r in rows if r.get("echo_utc")})
+    return " ".join("/".join(part) for part in (calls, showers, years) if part)
+
+
 def plot_band_summary(rows, png, power=False):
     """Underdense tau for each band, with the lambda^2 scaling of the 6 m median.
 
@@ -573,14 +689,105 @@ def plot_band_summary(rows, png, power=False):
     ax.set_yscale("log")
     ax.set_xticks(range(len(bands)), [f"{b}\n{np.median(freqs[b]):.3f} MHz" for b in bands])
     ax.set_xlim(-0.6, len(bands) - 0.1)
+    label = dataset_label(ok)
     if power:
         ax.set_ylabel("Power e-folding time τ_P = τ / 2 (ms)")
-        ax.set_title("Underdense echo decay time by band (power)")
+        ax.set_title(f"{label}: underdense echo decay time by band (power)")
     else:
         ax.set_ylabel("Amplitude e-folding time τ (ms)")
-        ax.set_title("Underdense echo decay time by band")
+        ax.set_title(f"{label}: underdense echo decay time by band")
     ax.grid(alpha=0.3, which="both", axis="y")
     ax.legend(fontsize=8, loc="upper right")
+    fig.savefig(png, dpi=130)
+    plt.close(fig)
+
+
+# Path-length classes for plot_band_by_distance: one blue ramp, light to dark
+# (sequential, from the dataviz reference palette). Single-hop meteor scatter
+# reaches about 2300 km, so longer paths get a neutral gray of their own.
+DISTANCE_CLASSES = [(0, 500, "under 500 km", "#84b9f3"),
+                    (500, 1000, "500-1000 km", "#338ced"),
+                    (1000, 1500, "1000-1500 km", "#2370cd"),
+                    (1500, 2300, "1500-2300 km", "#0e3d7e"),
+                    (2300, np.inf, "over 2300 km (too far for one meteor hop)", "#9e9e9e")]
+
+
+def plot_band_by_distance(rows, png, power=False):
+    """As plot_band_summary, but each echo is coloured by the transmitter-receiver
+    distance, to show the scattering geometry: tau ~ sec^2(phi), where phi is the
+    half angle at the meteor between the two stations, so longer paths should give
+    longer decays. Echoes with no known distance are left out (counted in a note).
+
+    Red dashed bars show the lambda^2 scaling of the 6 m median for the same distance
+    class (where that class has 5 or more 6 m echoes), so each band is compared with
+    6 m at about the same scattering geometry."""
+    scale = 0.5 if power else 1.0
+    ok = [r for r in rows if r["underdense"]]
+    freqs = {}
+    for r in ok:
+        freqs.setdefault(r["band"], []).append(float(r["freq_mhz"]))
+    if not freqs:
+        return
+    bands = sorted(freqs, key=lambda b: np.median(freqs[b]))
+    # each band is split into side-by-side sub-columns, one per distance class,
+    # shortest paths on the left, each with its own median (black bar) and count
+    fig, ax = plt.subplots(figsize=(10, 6), constrained_layout=True)
+    rng = np.random.default_rng(0)
+    n_cls = len(DISTANCE_CLASSES)
+    step = 0.8 / n_cls
+    missing = 0
+    lowest = np.inf
+    data = {}
+    for b in bands:
+        rb = [r for r in ok if r["band"] == b]
+        dist = np.array([float(r["distance_km"]) if r.get("distance_km") not in ("", None)
+                         else np.nan for r in rb])
+        tau = scale * np.array([float(r["tau_ms"]) for r in rb])
+        missing += int(np.isnan(dist).sum())
+        lowest = min(lowest, tau.min())
+        data[b] = [tau[(dist >= lo) & (dist < hi)] for lo, hi, _, _ in DISTANCE_CLASSES]
+    ref = "6m" if "6m" in data else None
+    for i, b in enumerate(bands):
+        for k, (lo, hi, _, color) in enumerate(DISTANCE_CLASSES):
+            t = data[b][k]
+            xc = i - 0.4 + step * (k + 0.5)
+            if ref and b != ref and data[ref][k].size >= 5:
+                pred = (np.median(data[ref][k])
+                        * (np.median(freqs[ref]) / np.median(freqs[b])) ** 2)
+                ax.plot([xc - 0.4 * step, xc + 0.4 * step], [pred] * 2, color="tab:red",
+                        lw=2, ls=(0, (2, 1)), zorder=4)
+                lowest = min(lowest, pred)
+            if not t.size:
+                continue
+            ax.scatter(xc + rng.uniform(-0.3, 0.3, t.size) * step, t, s=14, color=color,
+                       edgecolors="white", linewidths=0.4, zorder=2)
+            if t.size >= 5:
+                ax.plot([xc - 0.4 * step, xc + 0.4 * step], [np.median(t)] * 2,
+                        color="black", lw=2, zorder=3)
+            ax.text(xc, 0, f"{t.size}", transform=ax.get_xaxis_transform(), ha="center",
+                    va="bottom", fontsize=7, color="0.35")
+    for lo, hi, label, color in DISTANCE_CLASSES:
+        ax.scatter([], [], s=30, color=color, label=label)
+    ax.plot([], [], color="black", lw=2, label="median (5 or more echoes)")
+    if ref and len(bands) > 1:
+        ax.plot([], [], color="tab:red", lw=2, ls=(0, (2, 1)),
+                label=f"λ² scaling of the {ref} median, same distance class")
+    ax.set_yscale("log")
+    ax.set_ylim(bottom=lowest / 2)   # room for the counts along the bottom
+    ax.set_xticks(range(len(bands)), [f"{b}\n{np.median(freqs[b]):.3f} MHz" for b in bands])
+    ax.set_xlim(-0.5, len(bands) - 0.5)
+    for i in range(1, len(bands)):
+        ax.axvline(i - 0.5, color="0.85", lw=1, zorder=0)
+    ax.set_ylabel("Power e-folding time τ_P = τ / 2 (ms)" if power
+                  else "Amplitude e-folding time τ (ms)")
+    ax.set_title(f"{dataset_label(ok)}: underdense echo decay time by band and "
+                 "transmitter-receiver distance" + (" (power)" if power else ""))
+    ax.grid(alpha=0.3, which="both", axis="y")
+    title = ("Transmitter-receiver distance, left to right within each band; "
+             "numbers along the bottom are echoes per class")
+    if missing:
+        title += f"\n({missing} echoes with no transmitter grid are not shown)"
+    fig.legend(title=title, fontsize=8, title_fontsize=8, loc="outside lower center", ncols=3)
     fig.savefig(png, dpi=130)
     plt.close(fig)
 
@@ -600,6 +807,17 @@ def process_directory(data_dir, args, out_root):
           f"{len(decodes)} decodes in {all_txt.name if all_txt else 'no ALL.TXT'}")
 
     wavs = sorted(data_dir.glob("*.wav"))
+    if not args.no_band_check:
+        problems, skip = check_folder(data_dir, wavs, station, dir_freq)
+        if problems:
+            print("  SKIPPED: this folder seems to mix bands or events:")
+            for msg in problems:
+                print(f"    {msg}")
+            print("  Check the files, or use --no-band-check to process the folder anyway.")
+            return []
+        for name, why in skip.items():
+            print(f"  skipping {name}: {why}")
+        wavs = [w for w in wavs if w.name not in skip]
     if args.max_files:
         wavs = wavs[:args.max_files]
     rows, undecoded_total = [], 0
@@ -632,6 +850,10 @@ def process_directory(data_dir, args, out_root):
 
         echoes, n_undecoded = find_echoes(t, p_fine, p_det, valid, pn, file_decodes, args)
         undecoded_total += n_undecoded
+        for e in echoes:
+            if e.accepted and is_local(station, e.decode):
+                e.accepted = False
+                e.reason = f"local station (grid square {station.grid[:4].upper()})"
         plot_file(out / f"{m.group(1)}.png", x, sr, start, station, freq, t, p_fine, p_det,
                   pn, echoes, file_decodes, int(blanked.sum()), args)
 
@@ -680,6 +902,9 @@ def main():
     ap.add_argument("--rx-call", help="receive callsign, if not in the folder name")
     ap.add_argument("--rx-grid", help="receive grid square, if not in the folder name")
     ap.add_argument("--shower", help="IMO shower code, if not in the folder name")
+    ap.add_argument("--no-band-check", action="store_true",
+                    help="don't check that each folder holds one band and one event "
+                         "(WAV frequency and mode tags, WAV dates, ALL.TXT band)")
     args = ap.parse_args()
 
     out_root = args.out or args.dirs[0].parent / "results"
@@ -695,7 +920,9 @@ def main():
             w.writerows(rows)
         plot_band_summary(rows, out_root / "tau_by_band.png")
         plot_band_summary(rows, out_root / "tau_power_by_band.png", power=True)
-    print(f"\nplots, echoes.csv, tau_by_band.png and tau_power_by_band.png written to {out_root}")
+        plot_band_by_distance(rows, out_root / "tau_by_band_distance.png")
+    print(f"\nplots, echoes.csv, tau_by_band.png, tau_power_by_band.png and "
+          f"tau_by_band_distance.png written to {out_root}")
 
 
 if __name__ == "__main__":

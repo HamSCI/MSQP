@@ -144,3 +144,14 @@ The first two entries are carried over from the AI usage log of `HamSCI/msqp.ham
 - **Nature of Contribution**: Edit (wording supplied by Rob's description of the cleanup).
 - **Human Review Status**: Pending review. Rob asked for the change; the wording was pushed before he saw it.
 - **Git Hash**: dc41974
+
+## [2026-12-18 14:00 CST]
+- **Tool**: Claude (Anthropic), claude-opus-5-5
+- **Session Purpose**: Make the underdense-decay analysis safe against mixed folders and local ground-wave stations, and add a decay-time-by-path-length plot to study the scattering-angle (sec²φ) effect; applied to NN4SA Geminids and Perseids 2026.
+- **Sections/Files Affected**:
+  - `underdense_decay/underdense_decay.py`: WAV comment-tag and folder band/event checks with per-file skipping; MSK144-only ALL.TXT reading; same-grid-square "local station" exclusion; new `tau_by_band_distance.png` with per-distance-class medians and λ² bars; station, shower and year in plot titles.
+  - `underdense_decay/plot_tau_by_band.py`: writes the new plot.
+  - `underdense_decay/README.md`: documents the above.
+- **Nature of Contribution**: Code generation and analysis. The local-station exclusion, keeping echoes over 2300 km, the title and the λ² bars were Rob's decisions.
+- **Human Review Status**: Partially reviewed. Rob reviewed the plots and results (GEM and PER) but not the code line by line.
+- **Git Hash**: [fill in after committing]
