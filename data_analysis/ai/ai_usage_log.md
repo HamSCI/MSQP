@@ -154,4 +154,4 @@ The first two entries are carried over from the AI usage log of `HamSCI/msqp.ham
   - `underdense_decay/README.md`: documents the above.
 - **Nature of Contribution**: Code generation and analysis. The local-station exclusion, keeping echoes over 2300 km, the title and the λ² bars were Rob's decisions.
 - **Human Review Status**: Partially reviewed. Rob reviewed the plots and results (GEM and PER) but not the code line by line.
-- **Git Hash**: [fill in after committing]
+- **Git Hash**: 771c21d
